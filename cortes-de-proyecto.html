@@ -111,7 +111,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .topbar h1 { margin: 2px 0 0; font-family: var(--font-display); font-weight: 600; font-size: 26px; letter-spacing: -.01em; line-height: 1.1; text-wrap: balance; }
 .topbar .t-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pill-glass { display: inline-flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font-size: 13px; color: var(--ink-2); }
-.pill-glass select { border: 0; background: transparent; padding: 0 18px 0 0; font-weight: 600; color: var(--ink); max-width: 240px; }
+.pill-glass select { border: 0; background: transparent; padding: 0 18px 0 0; font-weight: 600; color: var(--ink); max-width: 360px; }
 .pill-glass select option { background: var(--surface-solid); color: var(--ink); }
 .pill-glass .live { width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 8px var(--good); }
 .topbar .theme-btn { display: none; padding: 7px 10px; }
@@ -845,12 +845,21 @@ let pending = false;
 document.addEventListener("focusout", () => { if (pending) setTimeout(() => { if (pending && !focusInside($("#view"))) { pending = false; render(); } }, 0); });
 
 const TAB_T = { dashboard: "Panel de obra", corte: "Acta de vale", memoria: "Actividades", contrato: "Contrato", config: "Configuración" };
+// Como la lista de actas de Sinco: «14-Grupos - $56.100.019,79», con el valor a cancelar de cada acta (y el estado si aún no está pagada)
+const TIPO_LISTA = { grupos: "Grupos", anticipo: "Anticipos", devolucion: "Devolución Garantías" };
+function netoActa(o) {
+  if (!esGrupos(o)) return +o.valor || 0;
+  const q = qtyByItem(o.id); let T = 0;
+  for (const [id, v] of Object.entries(q)) T += v * (S.items[id]?.vu || 0);
+  return liqActa(o, T).neto;
+}
+const actaLbl = (c) => `${c.n}-${TIPO_LISTA[tipoActa(c)]} - ${COP2(netoActa(c))}${c.estado === "pagado" ? "" : ` · ${ESTADOS[c.estado] || c.estado}`}`;
 function renderLive() {
   const cs = cortesSorted(), p = cfg();
   $("#sideObra").innerHTML = p.proyecto ? `<b>${esc(p.proyecto)}</b>${esc([p.contrato || p.contratista, p.zona].filter(Boolean).join(" · "))}` : `<b>Proyecto sin nombre</b>Configúralo en Configuración`;
   const ts = $("#topCorte");
   $("#topCorteWrap").hidden = !cs.length;
-  if (document.activeElement !== ts) ts.innerHTML = cs.map((c) => `<option value="${c.id}" ${c.id === (S.tab === "dashboard" ? S.dash.hasta : S.sel) ? "selected" : ""}>Acta ${c.n}${esGrupos(c) ? "" : " · " + TIPOS_ACTA[tipoActa(c)]} · ${esc(ESTADOS[c.estado] || c.estado)}</option>`).join("") || "<option>Sin actas</option>";
+  if (document.activeElement !== ts) ts.innerHTML = cs.map((c) => `<option value="${c.id}" ${c.id === (S.tab === "dashboard" ? S.dash.hasta : S.sel) ? "selected" : ""} ${esGrupos(c) ? "" : 'style="color:var(--muted)"'}>${esc(actaLbl(c))}</option>`).join("") || "<option>Sin actas</option>";
   const el = $("#sideCorte");
   const c = [...cs].reverse().find((x) => x.estado !== "pagado") || cs[cs.length - 1];
   if (!c) { el.hidden = true; return; }
