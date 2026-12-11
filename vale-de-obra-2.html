@@ -684,8 +684,14 @@ function liquidar(T, anticipo) {
   return { T, B, util: B * p.utilidad, ivaU: T - B, gar, fic, ant, neto: T - gar - fic - ant };
 }
 // Como Sinco: valor a cancelar acumulado = costo total + saldo de anticipo − saldo de garantía (el FIC no se resta).
-// Saldo de anticipo = anticipo del contrato − lo amortizado; saldo de garantía = lo retenido − lo devuelto (Garantía devuelta de cada acta).
-const acumSinco = (L, antTot, dev) => { const saldoAnt = antTot > 0 ? Math.max(0, antTot - L.ant) : 0, saldoGar = L.gar - dev; return { ...L, dev, saldoAnt, saldoGar, neto: L.T + saldoAnt - saldoGar }; };
+// Saldo de anticipo = anticipo entregado − lo amortizado; saldo de garantía = lo retenido − lo devuelto.
+const acumSinco = (L, antTot, dev) => { const saldoAnt = antTot > 0 ? Math.max(0, antTot - L.ant) : 0, saldoGar = L.gar - dev; return { ...L, ent: antTot, dev, saldoAnt, saldoGar, neto: L.T + saldoAnt - saldoGar }; };
+// Tipos de acta, como en Sinco: de grupos (lo ejecutado), de anticipo (anticipo entregado) y de devolución de garantías
+const TIPOS_ACTA = { grupos: "Grupos", anticipo: "Anticipo", devolucion: "Devolución de garantías" };
+const tipoActa = (o) => (o?.tipo === "anticipo" || o?.tipo === "devolucion" ? o.tipo : "grupos");
+const esGrupos = (o) => tipoActa(o) === "grupos";
+// Un acta de anticipo o de devolución no lleva cantidades: su valor a cancelar es lo que se le entrega al contratista
+const liqActa = (o, T) => (esGrupos(o) ? liquidar(T, o.anticipo) : { T: 0, B: 0, util: 0, ivaU: 0, gar: 0, fic: 0, ant: 0, neto: +o.valor || 0 });
 function corteCalc(c) {
   const co = S.cortes[c]; if (!co) return null;
   const its = itemsSorted();
@@ -693,15 +699,18 @@ function corteCalc(c) {
   let antAcc = +co.anticipo || 0;
   for (const o of cortesSorted()) if (o.n < co.n) { const q = qtyByItem(o.id); for (const k in q) prev[k] = (prev[k] || 0) + q[k]; antAcc += +o.anticipo || 0; }
   // una columna por acta, de la 1 a esta (como el RESUMEN del Excel): acumulado = suma de todas
-  const cols = cortesSorted().filter((o) => o.n <= co.n), qs = Object.fromEntries(cols.map((o) => [o.n, o.n === co.n ? now : qtyByItem(o.id)]));
+  const cols = cortesSorted().filter((o) => o.n <= co.n && esGrupos(o)), qs = Object.fromEntries(cols.map((o) => [o.n, o.n === co.n ? now : qtyByItem(o.id)]));
   let T = 0;
   const rows = its.map((it) => {
     const p = prev[it.id] || 0, n = now[it.id] || 0, acc = p + n;
     T += n * (it.vu || 0);
     return { it, prev: p, now: n, acc, q: Object.fromEntries(cols.map((o) => [o.n, qs[o.n][it.id] || 0])), vNow: n * (it.vu || 0), vAcc: acc * (it.vu || 0), pct: it.cant ? acc / it.cant : NaN };
   });
-  const liqN = Object.fromEntries(cols.map((o) => [o.n, liquidar(its.reduce((s, it) => s + (qs[o.n][it.id] || 0) * (it.vu || 0), 0), o.anticipo)]));
-  return { co, rows, cols, liqN, antAcc, ...liquidar(T, co.anticipo), acum: acumSinco(liquidar(rows.reduce((s, r) => s + r.vAcc, 0), antAcc), +cfg().anticipoTotal || 0, cols.reduce((s, o) => s + (+o.devGar || 0), 0)) };
+  const liqN = Object.fromEntries(cols.map((o) => [o.n, liqActa(o, its.reduce((s, it) => s + (qs[o.n][it.id] || 0) * (it.vu || 0), 0))]));
+  // anticipo entregado: las actas de anticipo hasta esta (si no hay ninguna, el anticipo del contrato en Configuración); devuelto: las actas de devolución
+  const hasta = cortesSorted().filter((o) => o.n <= co.n), suma = (t) => hasta.filter((o) => tipoActa(o) === t).reduce((s, o) => s + (+o.valor || 0), 0);
+  const entAcc = cortesSorted().some((o) => tipoActa(o) === "anticipo") ? suma("anticipo") : +cfg().anticipoTotal || 0;
+  return { co, rows, cols, liqN, antAcc, ...liqActa(co, T), acum: acumSinco(liquidar(rows.reduce((s, r) => s + r.vAcc, 0), antAcc), entAcc, suma("devolucion")) };
 }
 const valorContrato = () => itemsSorted().filter((i) => i.tipo !== "descuento").reduce((s, i) => s + (i.cant || 0) * (i.vu || 0), 0);
 // Ítems que no se pueden borrar: vinculados a un insumo de alguna actividad
@@ -790,7 +799,7 @@ function renderLive() {
   $("#sideObra").innerHTML = p.proyecto ? `<b>${esc(p.proyecto)}</b>${esc([p.contrato || p.contratista, p.zona].filter(Boolean).join(" · "))}` : `<b>Proyecto sin nombre</b>Configúralo en Configuración`;
   const ts = $("#topCorte");
   $("#topCorteWrap").hidden = !cs.length;
-  if (document.activeElement !== ts) ts.innerHTML = cs.map((c) => `<option value="${c.id}" ${c.id === (S.tab === "dashboard" ? S.dash.hasta : S.sel) ? "selected" : ""}>Acta ${c.n} · ${esc(ESTADOS[c.estado] || c.estado)}</option>`).join("") || "<option>Sin actas</option>";
+  if (document.activeElement !== ts) ts.innerHTML = cs.map((c) => `<option value="${c.id}" ${c.id === (S.tab === "dashboard" ? S.dash.hasta : S.sel) ? "selected" : ""}>Acta ${c.n}${esGrupos(c) ? "" : " · " + TIPOS_ACTA[tipoActa(c)]} · ${esc(ESTADOS[c.estado] || c.estado)}</option>`).join("") || "<option>Sin actas</option>";
   const el = $("#sideCorte");
   const c = [...cs].reverse().find((x) => x.estado !== "pagado") || cs[cs.length - 1];
   if (!c) { el.hidden = true; return; }
@@ -862,7 +871,7 @@ function bindSteps(v) {
 function chipsHTML() {
   const cs = cortesSorted();
   return `<div class="chips" role="group" aria-label="Seleccionar acta">${cs.map((c) =>
-    `<button class="chip" data-c="${c.id}" aria-pressed="${c.id === S.sel}"><b>Acta ${c.n}</b><span class="st-${esc(c.estado)}">${esc(ESTADOS[c.estado] || c.estado)}</span></button>`).join("")}
+    `<button class="chip" data-c="${c.id}" aria-pressed="${c.id === S.sel}"><b>Acta ${c.n}</b><span class="st-${esc(c.estado)}">${esGrupos(c) ? "" : esc(TIPOS_ACTA[tipoActa(c)]) + " · "}${esc(ESTADOS[c.estado] || c.estado)}</span></button>`).join("")}
     ${S.canWrite ? `<button class="chip add" id="newCorte" title="Crear la siguiente acta">+ Nueva acta</button>` : ""}</div>`;
 }
 function bindChips(v) {
@@ -880,7 +889,8 @@ function renderCorte(v) {
     v.innerHTML = `<div class="panel"><div class="hd"><h2>Actas</h2></div><div class="bd" style="display:grid;gap:14px">${chipsHTML()}<div class="empty"><h2>Aún no hay actas</h2>Crea la primera acta para empezar a enviarle lo ejecutado desde la memoria.</div></div></div>`;
     bindChips(v); return;
   }
-  const K = corteCalc(S.sel), co = K.co, p = cfg(), A = K.acum;
+  const K = corteCalc(S.sel), co = K.co, p = cfg(), A = K.acum, GR = esGrupos(co), TP = tipoActa(co);
+  const conCant = Object.keys(elIndex().sums[co.n] || {}).length > 0; // el acta ya tiene insumos enviados
   // por defecto solo el acta seleccionada (y el acumulado); con "Todas las actas", una columna por cada acta, en pantalla y en el PDF
   const VA = S.todas ? K.cols : K.cols.filter((o) => o.n === co.n);
   const locked = co.estado === "pagado";
@@ -904,27 +914,35 @@ function renderCorte(v) {
   const liqRow = (lab, pct, f, b, cls = "") => `<tr class="${cls}"><td class="lab">${lab}</td><td class="c">${pct}</td>${VA.map((o) => `<td class="num ${o.n === co.n ? "now" : ""}">${COP2(f(K.liqN[o.n]))}</td>`).join("")}<td class="num">${COP2(b)}</td></tr>`;
   const antTot = +p.anticipoTotal || 0;
   v.innerHTML = `
-  <div class="panel"><div class="hd"><div><div class="eyebrow">Acta de vale</div><h2 class="big">Acta N° ${co.n} <span class="pill st-${esc(co.estado)}">${esc(ESTADOS[co.estado] || co.estado)}</span></h2></div>
+  <div class="panel"><div class="hd"><div><div class="eyebrow">Acta de vale</div><h2 class="big">Acta N° ${co.n}${GR ? "" : ` · ${TIPOS_ACTA[TP]}`} <span class="pill st-${esc(co.estado)}">${esc(ESTADOS[co.estado] || co.estado)}</span></h2></div>
     <div class="row" style="align-items:center">
-      <label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="anexo" ${S.anexo ? "checked" : ""}> Incluir memoria de cantidades</label>
-      ${K.cols.length > 1 ? `<div class="seg" role="group" aria-label="Actas que se muestran" title="Aplica a la pantalla y al informe PDF"><button type="button" data-todas="0" aria-pressed="${!S.todas}">Solo esta acta</button><button type="button" data-todas="1" aria-pressed="${S.todas}">Todas las actas</button></div>` : ""}
+      ${GR ? `<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="anexo" ${S.anexo ? "checked" : ""}> Incluir memoria de cantidades</label>` : ""}
+      ${GR && K.cols.length > 1 ? `<div class="seg" role="group" aria-label="Actas que se muestran" title="Aplica a la pantalla y al informe PDF"><button type="button" data-todas="0" aria-pressed="${!S.todas}">Solo esta acta</button><button type="button" data-todas="1" aria-pressed="${S.todas}">Todas las actas</button></div>` : ""}
       ${co.estado === "borrador" && S.canWrite ? `<button class="btn danger" id="cDel" type="button">Eliminar acta</button>` : ""}
-      <button class="btn primary" id="dlPdf" type="button">${ICON_DL} Informe PDF</button></div></div>
+      ${GR ? `<button class="btn primary" id="dlPdf" type="button">${ICON_DL} Informe PDF</button>` : ""}</div></div>
     <div class="bd" style="display:grid;gap:14px">${chipsHTML()}
       <div class="grid-f">
         <label class="fld">Número del acta<span class="numrow"><input class="inp num" id="cNum" inputmode="numeric" value="${co.n}" ${dis} aria-label="Número del acta"><button class="btn small" type="button" id="cNumOk" hidden>Cambiar</button></span><span class="hint" id="cNumMsg"></span></label>
         <label class="fld">Fecha del acta<input class="inp" type="date" id="cFecha" value="${esc(co.fecha || "")}" ${dis}></label>
         <label class="fld">Estado<select class="inp" id="cEstado" ${dis}>${Object.entries(ESTADOS).map(([k, l]) => `<option value="${k}" ${co.estado === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-        <label class="fld">Amortización de anticipo ($)<input class="inp num" inputmode="decimal" id="cAnt" value="${co.anticipo ? nf0.format(co.anticipo) : ""}" placeholder="0" ${dis}></label>
-        <label class="fld" title="Garantía que Sinco le devolvió al contratista en esta acta: baja el saldo de garantía del acumulado">Garantía devuelta ($)<input class="inp num" inputmode="decimal" id="cDev" value="${co.devGar ? nf2.format(co.devGar).replace(/,00$/, "") : ""}" placeholder="0" ${dis}></label>
+        <label class="fld" title="${conCant ? "Con insumos enviados el acta solo puede ser de grupos" : "Grupos, anticipo entregado o devolución de garantías"}">Tipo de acta<select class="inp" id="cTipo" ${dis}>${Object.entries(TIPOS_ACTA).map(([k, l]) => `<option value="${k}" ${TP === k ? "selected" : ""} ${k !== "grupos" && conCant ? "disabled" : ""}>${l}</option>`).join("")}</select></label>
+        ${GR ? "" : `<label class="fld">${TP === "anticipo" ? "Anticipo entregado ($)" : "Garantía devuelta ($)"}<input class="inp num" inputmode="decimal" id="cVal" value="${co.valor ? nf2.format(co.valor).replace(/,00$/, "") : ""}" placeholder="0" ${dis}></label>`}
+        ${GR ? `<label class="fld">Amortización de anticipo ($)<input class="inp num" inputmode="decimal" id="cAnt" value="${co.anticipo ? nf0.format(co.anticipo) : ""}" placeholder="0" ${dis}></label>` : ""}
         <label class="fld" style="grid-column:1/-1">Observaciones<input class="inp" id="cObs" value="${esc(co.obs || "")}" placeholder="Notas del acta" ${dis}></label>
       </div>
-      ${antTot ? `<div class="hint">Anticipo del contrato ${COP(antTot)} · amortizado hasta esta acta ${COP(K.antAcc)} · saldo por amortizar <b>${COP(antTot - K.antAcc)}</b></div>` : ""}
+      ${GR && antTot ? `<div class="hint">Anticipo del contrato ${COP(antTot)} · amortizado hasta esta acta ${COP(K.antAcc)} · saldo por amortizar <b>${COP(antTot - K.antAcc)}</b></div>` : ""}
       ${locked ? `<div class="note lock">Esta acta está <b>pagada</b>: su memoria de cantidades queda bloqueada. Cambia el estado si necesitas corregirla.</div>` : ""}
       ${!S.canWrite ? `<div class="ro-banner">Vista de solo lectura: tu acceso no permite editar el proyecto.</div>` : ""}
     </div></div>
 
-  <div class="panel"><div class="hd"><h2>Resumen general del acta <small>en el orden de grupos con que se carga a Sinco${itemsSorted().some((i) => repParts(i).length) ? " · ↳ reparto de cada grupo entre sus ítems" : ""}</small></h2></div>
+  ${!GR ? `<div class="panel"><div class="hd"><h2>${TIPOS_ACTA[TP]} <small>esta acta no lleva cantidades: su valor a cancelar es lo que se le entrega al contratista</small></h2></div>
+    <div class="bd" style="display:grid;gap:12px"><div class="mstats">
+      <div><span class="eyebrow">Valor a cancelar del acta</span><b>${COP2(K.neto)}</b><span class="hint">${TP === "anticipo" ? "anticipo entregado" : "garantía devuelta"}</span></div>
+      <div><span class="eyebrow">Costo total acumulado</span><b>${COP2(A.T)}</b><span class="hint">actas de grupos hasta esta</span></div>
+      <div><span class="eyebrow">Saldo de anticipo</span><b>${COP2(A.saldoAnt)}</b><span class="hint">entregado ${COP2(A.ent)} − amortizado ${COP2(A.ant)}</span></div>
+      <div><span class="eyebrow">Saldo de garantía</span><b>${COP2(A.saldoGar)}</b><span class="hint">retenida ${COP2(A.gar)} − devuelta ${COP2(A.dev)}</span></div>
+      <div><span class="eyebrow">Valor a cancelar acumulado</span><b>${COP2(A.neto)}</b><span class="hint">costo total + saldo de anticipo − saldo de garantía</span></div>
+    </div></div></div>` : `<div class="panel"><div class="hd"><h2>Resumen general del acta <small>en el orden de grupos con que se carga a Sinco${itemsSorted().some((i) => repParts(i).length) ? " · ↳ reparto de cada grupo entre sus ítems" : ""}</small></h2></div>
     <div class="tbl-wrap"><table class="acta">
       <thead><tr><th rowspan="2">Grupo</th><th rowspan="2">Ítem</th><th rowspan="2">Código<br>insumo</th><th rowspan="2">Descripción</th><th rowspan="2">UM</th>
         <th rowspan="2">Cant.<br>contratada</th><th rowspan="2">VU<br>contrato ($)</th>${VA.map((o) => `<th colspan="2" class="${o.n === co.n ? "now" : "past"}">Acta ${o.n}</th>`).join("")}
@@ -948,7 +966,7 @@ function renderCorte(v) {
       ${liqRow("Retención anticipos", "", (L) => -L.ant, -A.ant, "neg")}
       ${liqRow("Valor a cancelar", "", (L) => L.neto, A.neto, "final")}
       </tbody></table></div>
-    <div class="bd hint">Valor a cancelar acumulado, como Sinco = costo total ${COP2(A.T)} + saldo de anticipo ${COP2(A.saldoAnt)} − saldo de garantía ${COP2(A.saldoGar)}${A.dev ? ` (retenida ${COP2(A.gar)} − devuelta ${COP2(A.dev)})` : ""}. El FIC no se resta en el acumulado.</div></div>`;
+    <div class="bd hint">Valor a cancelar acumulado, como Sinco = costo total ${COP2(A.T)} + saldo de anticipo ${COP2(A.saldoAnt)} − saldo de garantía ${COP2(A.saldoGar)}${A.dev ? ` (retenida ${COP2(A.gar)} − devuelta ${COP2(A.dev)})` : ""}. El FIC no se resta en el acumulado.</div></div>`}`;
   bindChips(v);
   const c0 = S.sel, upd = (patch) => serial("cortes/" + c0, () => S.db.doc("cortes/" + c0).update(patch));
   $("#cFecha", v).addEventListener("change", (e) => upd({ fecha: e.target.value }));
@@ -959,19 +977,20 @@ function renderCorte(v) {
     if (t === String(co.n)) return { msg: "" };
     if (!/^\d+$/.test(t) || n < 1 || n > 9999) return { msg: "Escribe un número entero." };
     if (cs.some((x) => x.n === n)) return { msg: `Ya existe el acta ${n}.` };
-    if ((prev && n <= prev.n) || (next && n >= next.n)) return { msg: `Debe quedar entre el acta ${prev ? prev.n : "–"} y ${next ? "el acta " + next.n : "la siguiente"}, para no cambiar el orden del acumulado.` };
-    return { n, msg: `Pasa a ser el acta ${n}: sus insumos se mueven con ella.` };
+    if (conCant && ((prev && n <= prev.n) || (next && n >= next.n))) return { msg: `Debe quedar entre el acta ${prev ? prev.n : "–"} y ${next ? "el acta " + next.n : "la siguiente"}, para no cambiar el orden del acumulado.` };
+    return { n, msg: conCant ? `Pasa a ser el acta ${n}: sus insumos se mueven con ella.` : `Pasa a ser el acta ${n}.` };
   };
   nI.addEventListener("input", () => { const r = nChk(); nM.textContent = r.msg; nB.hidden = !r.n; delete nB.dataset.armed; nB.textContent = "Cambiar"; });
   nI.addEventListener("keydown", (e) => { if (e.key === "Enter" && !nB.hidden) nB.click(); });
   arm(nB, "¿Confirmar?", () => { const r = nChk(); if (!r.n) { toast(r.msg || "Número no válido"); return; } nB.disabled = true; nI.disabled = true; renumCorte(c0, r.n); }, 4000);
   $("#cEstado", v).addEventListener("change", (e) => upd({ estado: e.target.value }));
-  $("#cAnt", v).addEventListener("change", (e) => { const n = parseNum(e.target.value); if (isNaN(n)) { toast("Valor de anticipo no válido"); return; } upd({ anticipo: n }); });
-  $("#cDev", v).addEventListener("change", (e) => { const n = e.target.value.trim() === "" ? 0 : parseNum(e.target.value); if (isNaN(n) || n < 0) { toast("Valor de garantía devuelta no válido"); return; } upd({ devGar: n }); });
+  const ct = $("#cTipo", v); if (ct) ct.addEventListener("change", (e) => { const t = e.target.value; if (t !== "grupos" && conCant) { toast("Esta acta ya tiene insumos enviados: quítalos antes de cambiarle el tipo."); render(true); return; } upd(t === "grupos" ? { tipo: "grupos" } : { tipo: t, anticipo: 0 }); });
+  const cvl = $("#cVal", v); if (cvl) cvl.addEventListener("change", (e) => { const n = e.target.value.trim() === "" ? 0 : parseNum(e.target.value); if (isNaN(n) || n < 0) { toast("Valor no válido"); return; } upd({ valor: n }); });
+  const ca = $("#cAnt", v); if (ca) ca.addEventListener("change", (e) => { const n = parseNum(e.target.value); if (isNaN(n)) { toast("Valor de anticipo no válido"); return; } upd({ anticipo: n }); });
   $("#cObs", v).addEventListener("change", (e) => upd({ obs: e.target.value }));
-  $("#anexo", v).addEventListener("change", (e) => { S.anexo = e.target.checked; });
+  const ax = $("#anexo", v); if (ax) ax.addEventListener("change", (e) => { S.anexo = e.target.checked; });
   v.querySelectorAll("[data-todas]").forEach((b) => b.addEventListener("click", () => { S.todas = b.dataset.todas === "1"; render(true); }));
-  $("#dlPdf", v).addEventListener("click", (e) => exportInforme(S.sel, S.anexo, e.currentTarget, S.todas));
+  const dp = $("#dlPdf", v); if (dp) dp.addEventListener("click", (e) => exportInforme(S.sel, S.anexo, e.currentTarget, S.todas));
   const cd = $("#cDel", v);
   if (cd) arm(cd, `¿Eliminar el acta ${co.n}? Confirmar`, () => { cd.disabled = true; deleteCorte(S.sel); }, 4000);
 }
@@ -1061,8 +1080,8 @@ function renderMemoria(v) {
   const M = S.mem;
   if (!M.hoja || !S.hojas[M.hoja]) { M.hoja = hs[0].id; M.piso = ""; M.ubic = ""; M.page = 0; }
   const H = S.hojas[M.hoja], LOG = isLog(H), acts = H.acts || [], dims = H.dims || [];
-  const cs = cortesSorted(), abiertos = cs.filter((c) => c.estado !== "pagado");
-  if (!M.dest || !S.cortes[M.dest] || S.cortes[M.dest].estado === "pagado") M.dest = (S.cortes[S.sel] && S.cortes[S.sel].estado !== "pagado") ? S.sel : (abiertos[abiertos.length - 1]?.id || null);
+  const cs = cortesSorted(), abiertos = cs.filter((c) => c.estado !== "pagado" && esGrupos(c));
+  if (!M.dest || !S.cortes[M.dest] || S.cortes[M.dest].estado === "pagado" || !esGrupos(S.cortes[M.dest])) M.dest = (S.cortes[S.sel] && S.cortes[S.sel].estado !== "pagado" && esGrupos(S.cortes[S.sel])) ? S.sel : (abiertos[abiertos.length - 1]?.id || null);
   const dest = M.dest ? S.cortes[M.dest] : null, dn = dest?.n;
   const all = elIndex().byHoja[M.hoja] || [];
   const pisos = [...new Set(all.map((e) => e.piso || "SP"))].sort((a, b) => (a === "SP" ? -1 : b === "SP" ? 1 : natCmp(a, b)));
@@ -1633,7 +1652,7 @@ function renderDash(v) {
     const q = qtyByItem(c.id); let T = 0;
     for (const it of its) T += (q[it.id] || 0) * (it.vu || 0);
     const Tf = fr ? valH(c.n, fr) : T;
-    const L = liquidar(T, c.anticipo), share = fr ? (T ? Tf / T : 0) : 1;
+    const L = liqActa(c, T), share = fr ? (T ? Tf / T : 0) : 1;
     return { c, T, Tf, L, share, netoF: L.neto * share, retF: (L.gar + L.fic) * share, pagado: c.estado === "pagado" };
   });
   const VC = its.filter((i) => i.tipo !== "descuento" && itemOk(i)).reduce((s, i) => s + (i.cant || 0) * (i.vu || 0), 0);
